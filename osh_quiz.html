@@ -122,6 +122,20 @@
       border: 1px solid var(--primary);
     }
     button.secondary:hover { background: var(--primary); color: white; }
+    #exportWrongBtn {
+      background: #fef2f2;
+      color: #b91c1c;
+      border: 1px solid #fca5a5;
+    }
+    #exportWrongBtn:hover {
+      background: #fee2e2;
+      color: #991b1b;
+    }
+    [data-theme="dark"] #exportWrongBtn {
+      background: #450a0a;
+      color: #fca5a5;
+      border-color: #7f1d1d;
+    }
     .stats {
       display: flex;
       gap: 1.5rem;
@@ -276,6 +290,7 @@
       <div>
         <button id="newBtn">下一題</button>
         <button id="resetBtn" class="secondary">重設分數</button>
+        <button id="exportWrongBtn" class="secondary" title="匯出本次答錯的題目到 Word 文件">匯出錯誤題目 (Word)</button>
       </div>
     </div>
 
@@ -303,6 +318,10 @@
     </footer>
   </div>
 
+  <!-- Libraries for generating Word document -->
+  <script src="https://unpkg.com/docx@8.5.0/build/index.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js"></script>
+
   <script>
     // Questions will be injected
     let allQuestions = [];
@@ -312,6 +331,7 @@
     let answered = 0;
     let correct = 0;
     let usedIds = new Set();
+    let wrongAnswers = []; // Store wrong answers for export
 
     const sectionSelect = document.getElementById('sectionSelect');
     const themeBtn = document.getElementById('themeBtn');
@@ -330,6 +350,7 @@
     const nextBtn = document.getElementById('nextBtn');
     const newBtn = document.getElementById('newBtn');
     const resetBtn = document.getElementById('resetBtn');
+    const exportWrongBtn = document.getElementById('exportWrongBtn');
 
     // Theme
     function initTheme() {
@@ -442,7 +463,19 @@
       if (!selectedAnswer || !currentQuestion) return;
       const isCorrect = selectedAnswer === currentQuestion.answer;
       answered++;
-      if (isCorrect) correct++;
+      if (isCorrect) {
+        correct++;
+      } else {
+        // Record wrong answer for later export
+        wrongAnswers.push({
+          id: currentQuestion.id,
+          section: currentQuestion.section,
+          question: currentQuestion.question,
+          options: { ...currentQuestion.options },
+          correctAnswer: currentQuestion.answer,
+          userAnswer: selectedAnswer
+        });
+      }
       updateStats();
 
       document.querySelectorAll('.option').forEach(o => {
@@ -490,8 +523,149 @@
       answered = 0;
       correct = 0;
       usedIds.clear();
+      wrongAnswers = [];
       updateStats();
       loadRandomQuestion();
+    });
+
+    // Export wrong answers to a Word document with highlighting
+    exportWrongBtn.addEventListener('click', async () => {
+      if (wrongAnswers.length === 0) {
+        alert('目前沒有答錯的題目。請先作答幾題後再匯出。');
+        return;
+      }
+
+      if (typeof docx === 'undefined' || !docx.Document) {
+        alert('載入 Word 產生工具失敗，請檢查網絡連線後重新整理頁面。');
+        return;
+      }
+
+      const { Document, Packer, Paragraph, TextRun, HeadingLevel, BorderStyle, AlignmentType, ShadingType } = docx;
+
+      const children = [];
+
+      // Title
+      children.push(new Paragraph({
+        text: '職安健常識問答練習 — 錯誤題目重點溫習',
+        heading: HeadingLevel.HEADING_1,
+        spacing: { after: 200 }
+      }));
+
+      children.push(new Paragraph({
+        children: [
+          new TextRun({ text: `匯出時間：${new Date().toLocaleString('zh-HK')}`, size: 20 }),
+        ],
+        spacing: { after: 100 }
+      }));
+
+      children.push(new Paragraph({
+        children: [
+          new TextRun({ text: `本次答錯題數：${wrongAnswers.length} 題`, size: 22, bold: true, color: 'C00000' }),
+        ],
+        spacing: { after: 300 }
+      }));
+
+      children.push(new Paragraph({
+        children: [
+          new TextRun({ text: '說明：', bold: true }),
+          new TextRun({ text: '紅色標記為你選擇的錯誤答案，綠色標記為正確答案。建議重溫後再練習。', size: 20 }),
+        ],
+        spacing: { after: 400 }
+      }));
+
+      wrongAnswers.forEach((item, index) => {
+        // Question header
+        children.push(new Paragraph({
+          children: [
+            new TextRun({ text: `${index + 1}. 題號 ${item.id}`, bold: true, size: 24 }),
+            new TextRun({ text: `  （${item.section || '其他'}）`, size: 20, color: '666666' }),
+          ],
+          spacing: { before: 300, after: 120 }
+        }));
+
+        // Question text
+        children.push(new Paragraph({
+          children: [new TextRun({ text: item.question, size: 22 })],
+          spacing: { after: 160 }
+        }));
+
+        // Options
+        ['a', 'b', 'c'].forEach(letter => {
+          if (!item.options[letter]) return;
+
+          const isUser = letter === item.userAnswer;
+          const isCorrect = letter === item.correctAnswer;
+
+          let prefix = `${letter.toUpperCase()}. `;
+          let color = '000000';
+          let highlight = null;
+          let bold = false;
+          let extra = '';
+
+          if (isCorrect) {
+            color = '006600';
+            bold = true;
+            extra = '  ✅ 正確答案';
+            highlight = { type: ShadingType.CLEAR, fill: 'C6EFCE' };
+          }
+          if (isUser && !isCorrect) {
+            color = 'C00000';
+            bold = true;
+            extra = '  ❌ 你的選擇';
+            highlight = { type: ShadingType.CLEAR, fill: 'FFC7CE' };
+          }
+
+          children.push(new Paragraph({
+            children: [
+              new TextRun({
+                text: prefix + item.options[letter] + extra,
+                size: 20,
+                color: color,
+                bold: bold
+              })
+            ],
+            shading: highlight || undefined,
+            spacing: { after: 60 }
+          }));
+        });
+
+        // Summary line
+        children.push(new Paragraph({
+          children: [
+            new TextRun({ text: `正確答案：${item.correctAnswer.toUpperCase()}　｜　你的答案：${item.userAnswer.toUpperCase()}`, size: 18, italics: true, color: '555555' })
+          ],
+          spacing: { before: 80, after: 200 }
+        }));
+      });
+
+      // Footer note
+      children.push(new Paragraph({
+        children: [new TextRun({ text: '— 完 —', size: 18, color: '888888' })],
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 400 }
+      }));
+
+      children.push(new Paragraph({
+        children: [new TextRun({ text: '題目來源：職業安全健康局《職安健常識問答比賽手冊 2026》', size: 16, color: '999999' })],
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 100 }
+      }));
+
+      const doc = new Document({
+        sections: [{
+          properties: {},
+          children: children
+        }]
+      });
+
+      try {
+        const blob = await Packer.toBlob(doc);
+        const fileName = `職安健錯誤題目_${new Date().toISOString().slice(0,10)}.docx`;
+        saveAs(blob, fileName);
+      } catch (err) {
+        console.error(err);
+        alert('產生 Word 文件時發生錯誤：' + err.message);
+      }
     });
 
     // Keyboard shortcuts
